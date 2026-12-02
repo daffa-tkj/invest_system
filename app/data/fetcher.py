@@ -17,10 +17,10 @@ def get_fundamental(symbol):
             'market_cap': info.get('marketCap', 0),
             'pe_ratio': info.get('trailingPE', 0),
             'eps': info.get('trailingEps', 0),
-            'dividend_yield': info.get('dividendYield', 0) * 100 if info.get('dividendYield') else 0,
-            'return_on_equity': info.get('returnOnEquity', 0) * 100,
+            'dividend_yield': ((info.get('dividendRate') or 0) / (info.get('regularMarketPrice') or info.get('currentPrice') or 1)) * 100,
+            'return_on_equity': (info.get('returnOnEquity') or 0) * 100,
             'debt_to_equity': info.get('debtToEquity', 0),
-            'current_price': info.get('regularMarketPrice', 0),
+            'current_price': info.get('regularMarketPrice') or info.get('currentPrice') or 0,
             'recommendation': info.get('recommendationKey', 'N/A'),
         }
     except Exception as e:
