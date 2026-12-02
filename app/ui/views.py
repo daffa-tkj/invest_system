@@ -13,6 +13,7 @@ from app.core.analysis import (analyze_gold, compute_fundamental_score, get_fore
                                get_institutional_holders, get_realtime_broker_summary)
 from app.core.horizon import all_signals, apply_risk, longterm_signal, scalping_signal, swing_signal
 from app.core.pattern_detector import get_latest_patterns
+from app.core.radar import flow, summarize
 from app.core.scalping import generate_scalping_signal
 from app.data.market import (batch_history, fundamentals, get_dividends, get_history, get_info, get_intraday,
                              get_live_price, get_news, resolve_symbol)
@@ -311,6 +312,12 @@ def render_scalping(sym, risk):
 
 
 def render_flow(sym):
+    st.subheader(f"Radar akumulasi dan distribusi {display_code(sym)}")
+    daily = get_history(sym, "2y", "1d")
+    flows = [flow(get_intraday(sym, "1h"), "SCALPING"), flow(daily, "SWING"), flow(daily, "LONGTERM")]
+    ui.radar_cards(flows)
+    ui.note(summarize(flows))
+    st.caption("Dihitung dari harga dan volume (CMF, OBV, MFI), bukan data broker. Cari saham lain yang sedang diakumulasi di halaman Radar.")
     st.subheader(f"Aliran dana {display_code(sym)}")
     f = get_foreign_flow_summary(sym)
     a, b, c = st.columns(3)
@@ -387,10 +394,10 @@ def _wl_remove():
     st.session_state["wl_rm"] = []
 
 
-def open_detail(sym):
+def open_detail(sym, sec="Ringkasan"):
     ss["q"] = display_code(sym)
     ss["nav"] = "🔎 Analisis"
-    ss["sec"] = "Ringkasan"
+    ss["sec"] = sec
 
 
 _ICON = {"BUY": "▲ ", "SELL": "▼ ", "WAIT": "• "}
@@ -398,9 +405,25 @@ FILTERS = {"Semua": lambda r: True,
            "Beli di Swing": lambda r: r["_act"][0] == "BUY", "Beli di Scalping": lambda r: r["_act"][1] == "BUY",
            "Beli di Longterm": lambda r: r["_act"][2] == "BUY",
            "Beli di 2 gaya atau lebih": lambda r: sum(a == "BUY" for a in r["_act"]) >= 2,
-           "Jual atau hindari": lambda r: "SELL" in r["_act"], "Akumulasi bandar": lambda r: "Akumulasi" in r["Aliran"]}
+           "Jual atau hindari": lambda r: "SELL" in r["_act"]}
 SORTS = {"Skor Swing": "_sw", "Skor Scalping": "_sc", "Skor Longterm": "_lt", "Skor fundamental": "Fundamental",
          "Dividen %": "Dividen %", "Lonjakan volume": "Vol x", "Perubahan hari ini": "Hari ini %"}
+
+
+def all_groups(include_all=False):
+    g = {"⭐ Watchlist saya": watchlist(), **GROUPS, **{f"Bandarmology: {k}": v for k, v in BANDAR_CATS.items()}}
+    if include_all:
+        g["Semua saham di config (±170, lebih lambat)"] = list(dict.fromkeys(cfg.ALL_STOCKS))
+    return g
+
+
+def manage_watchlist():
+    with st.expander("Kelola watchlist"):
+        st.text_input("Tambah saham", key="wl_add", on_change=_wl_add, placeholder="Ketik kode lalu Enter, mis. ANTM")
+        if st.session_state.pop("wl_msg", None):
+            st.warning("Kode tidak ditemukan. Periksa ejaan.")
+        st.multiselect("Hapus dari watchlist", watchlist(), key="wl_rm", format_func=display_code)
+        st.button("Hapus yang dipilih", on_click=_wl_remove)
 
 
 def _scan_rows(syms, risk, with_fund):
@@ -423,32 +446,25 @@ def _scan_rows(syms, risk, with_fund):
         except Exception:
             continue
         close, vol = d["Close"], d["Volume"]
-        pc1m = (close.iloc[-1] / close.iloc[-22] - 1) * 100 if len(d) > 22 else 0
         surge = float(vol.tail(5).mean() / vol.tail(25).mean()) if vol.tail(25).mean() else 1.0
-        flow = "▲ Akumulasi" if pc1m > 3 and surge > 1.3 else "▼ Distribusi" if pc1m < -3 and surge > 1.3 else "• Netral"
         f = fund.get(s, (None, None))
         rows.append({"sym": s, "Kode": display_code(s), "Harga": float(close.iloc[-1]),
                      "Hari ini %": float(close.iloc[-1] / close.iloc[-2] - 1) * 100,
                      "Swing": _ICON[sw["action"]] + sw["recommendation"], "Scalping": _ICON[sc["action"]] + sc["recommendation"],
                      "Longterm": _ICON[lt["action"]] + lt["recommendation"], "Fundamental": f[0], "Dividen %": f[1],
-                     "Vol x": surge, "Aliran": flow, "_sw": sw["score"], "_sc": sc["score"], "_lt": lt["score"],
+                     "Vol x": surge, "_sw": sw["score"], "_sc": sc["score"], "_lt": lt["score"],
                      "_act": (sw["action"], sc["action"], lt["action"])})
     return rows
 
 
 def render_scanner(risk):
-    groups = {"⭐ Watchlist saya": watchlist(), **GROUPS, **{f"Bandarmology: {k}": v for k, v in BANDAR_CATS.items()}}
+    groups = all_groups()
     c1, c2 = st.columns([3, 2])
     grp = c1.selectbox("Kelompok saham", list(groups), key="scan_grp")
     with_fund = c2.checkbox("Sertakan fundamental dan dividen", key="scan_fund", value=True,
                             help="Lebih akurat untuk Longterm dan dividen, tetapi 10-30 detik lebih lambat.")
     if grp.startswith("⭐"):
-        with st.expander("Kelola watchlist"):
-            st.text_input("Tambah saham", key="wl_add", on_change=_wl_add, placeholder="Ketik kode lalu Enter, mis. ANTM")
-            if st.session_state.pop("wl_msg", None):
-                st.warning("Kode tidak ditemukan. Periksa ejaan.")
-            st.multiselect("Hapus dari watchlist", watchlist(), key="wl_rm", format_func=display_code)
-            st.button("Hapus yang dipilih", on_click=_wl_remove)
+        manage_watchlist()
     if st.button("Pindai sekarang", type="primary", width="stretch"):
         ss["scan_on"] = True
     if not ss.get("scan_on"):
@@ -482,7 +498,138 @@ def render_scanner(risk):
             "Fundamental": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%.0f")}
     st.dataframe(out, hide_index=True, width="stretch", column_config=cfgc)
     st.caption(f"{len(shown)} dari {len(rows)} saham. ▲ beli · ▼ jual atau hindari · • tunggu. "
-               "Longterm di pemindai memakai teknikal; fundamental ditampilkan terpisah. Kolom Aliran dihitung dari harga dan volume, bukan data broker.")
+               "Longterm di pemindai memakai teknikal; fundamental ditampilkan terpisah. Untuk akumulasi dan distribusi, gunakan halaman Radar.")
     o1, o2 = st.columns([3, 1])
     pick = o1.selectbox("Buka detail", [r["sym"] for r in shown], format_func=display_code, label_visibility="collapsed")
     o2.button("Buka analisis", on_click=open_detail, args=(pick,), width="stretch")
+
+
+# ============================ RADAR AKUMULASI / DISTRIBUSI ============================
+STYLE_KEY = {"Scalping": "SCALPING", "Swing": "SWING", "Longterm": "LONGTERM"}
+_TAG = {"ACC": "▲ ", "DIST": "▼ ", "NEUTRAL": "• ", "NONE": ""}
+
+
+def _tag(f):
+    return "-" if not f["ok"] else f"{_TAG[f['direction']]}{f['label'].title()} {f['score']:+d}"
+
+
+def _radar_rows(syms):
+    daily = batch_history(syms, "2y", "1d")
+    intra = batch_history(syms, "1mo", "1h")
+    rows = []
+    for s in syms:
+        d = daily.get(s)
+        if d is None:
+            continue
+        try:
+            fl = {"SCALPING": flow(intra.get(s), "SCALPING"), "SWING": flow(d, "SWING"), "LONGTERM": flow(d, "LONGTERM")}
+        except Exception:
+            continue
+        rows.append({"sym": s, "fl": fl, "price": float(d["Close"].iloc[-1]),
+                     "chg": float(d["Close"].iloc[-1] / d["Close"].iloc[-2] - 1) * 100})
+    return rows
+
+
+def _pick(rows, sign, thr, styles, aligned, hidden):
+    want = "ACC" if sign > 0 else "DIST"
+    out = []
+    for r in rows:
+        if hidden:   # harga berlawanan arah dengan aliran uang: kekuatan diukur dari |CMF|
+            hits = [h for h in styles if r["fl"][h]["ok"] and r["fl"][h]["div_dir"] == want]
+            strength = {h: abs(r["fl"][h]["cmf"]) * 100 for h in hits}
+        else:
+            hits = [h for h in styles if r["fl"][h]["ok"] and sign * r["fl"][h]["score"] >= thr]
+            strength = {h: sign * r["fl"][h]["score"] for h in hits}
+        if len(hits) < (2 if aligned else 1):
+            continue
+        best = max(hits, key=lambda h: strength[h])
+        out.append((strength[best], r, best))
+    out.sort(key=lambda x: -x[0])
+    return out
+
+
+def _radar_table(items):
+    rows = []
+    for strength, r, best in items:
+        fl = r["fl"]
+        rows.append({"Kode": display_code(r["sym"]), "Harga": r["price"], "Hari ini %": r["chg"],
+                     "Scalping": _tag(fl["SCALPING"]), "Swing": _tag(fl["SWING"]), "Longterm": _tag(fl["LONGTERM"]),
+                     "Terkuat": PROFILE_TITLE[best], "Catatan": fl[best]["headline"]})
+    return pd.DataFrame(rows)
+
+
+PROFILE_TITLE = {"SCALPING": "Scalping", "SWING": "Swing", "LONGTERM": "Longterm"}
+
+
+def render_radar():
+    st.caption("Radar menangkap saham yang sedang diakumulasi (tekanan beli) atau didistribusi (tekanan jual) di tiga gaya trading, "
+               "dihitung dari harga dan volume (CMF, OBV, MFI). Ini estimasi, bukan data broker.")
+    groups = all_groups(include_all=True)
+    c1, c2 = st.columns([3, 2])
+    grp = c1.selectbox("Kelompok saham", list(groups), key="rd_grp")
+    styles = c2.multiselect("Gaya yang dipantau", list(STYLE_KEY), default=list(STYLE_KEY), key="rd_styles")
+    d1, d2 = st.columns([2, 3])
+    direction = d1.radio("Arah", ["Akumulasi", "Distribusi", "Keduanya"], horizontal=True, key="rd_dir")
+    thr = d2.slider("Kekuatan minimal", 15, 70, 25, 5, key="rd_thr", help="25 = akumulasi/distribusi, 50 = kuat")
+    e1, e2 = st.columns(2)
+    aligned = e1.checkbox("Selaras di 2 gaya atau lebih", key="rd_al", help="Sinyal lebih kuat jika beberapa jangka waktu searah.")
+    hidden = e2.checkbox("Hanya sinyal tersembunyi", key="rd_div", help="Harga turun tetapi uang masuk (akumulasi tersembunyi), atau harga naik tetapi uang keluar (distribusi terselubung). Mengabaikan kekuatan minimal.")
+    if grp.startswith("⭐"):
+        manage_watchlist()
+    if not styles:
+        st.info("Pilih minimal satu gaya trading.")
+        return
+    if st.button("Jalankan radar", type="primary", width="stretch"):
+        ss["rd_on"] = True
+    if not ss.get("rd_on"):
+        st.caption("Memindai 30-60 saham butuh sekitar 10-40 detik. Kelompok terbesar (±170 saham) bisa 1-2 menit.")
+        return
+    syms = tuple(dict.fromkeys(groups[grp]))
+    if not syms:
+        st.info("Kelompok ini kosong. Tambahkan saham lewat Kelola watchlist.")
+        return
+    with st.spinner(f"Memindai {len(syms)} saham..."):
+        rows = _radar_rows(syms)
+    if not rows:
+        st.warning("Tidak ada data yang bisa dihitung saat ini. Coba lagi saat bursa buka.")
+        return
+
+    keys = [STYLE_KEY[x] for x in styles]
+    m = st.columns(len(keys))
+    for col, k in zip(m, keys):
+        acc = sum(1 for r in rows if r["fl"][k]["ok"] and r["fl"][k]["score"] >= thr)
+        dis = sum(1 for r in rows if r["fl"][k]["ok"] and r["fl"][k]["score"] <= -thr)
+        col.metric(PROFILE_TITLE[k], f"{acc} ▲  /  {dis} ▼", f"dari {len(rows)} saham", delta_color="off")
+
+    cfgc = {"Harga": st.column_config.NumberColumn(format="%.2f"), "Hari ini %": st.column_config.NumberColumn(format="%+.2f%%")}
+    shown = []
+    for title, sign, want in (("🟢 Sedang diakumulasi", 1, "Akumulasi"), ("🔴 Sedang didistribusi", -1, "Distribusi")):
+        if direction not in (want, "Keduanya"):
+            continue
+        items = _pick(rows, sign, thr, keys, aligned, hidden)
+        st.subheader(f"{title} ({len(items)})")
+        if items:
+            st.dataframe(_radar_table(items), hide_index=True, width="stretch", column_config=cfgc)
+            shown += [r["sym"] for _, r, _ in items]
+        else:
+            st.caption("Tidak ada saham yang memenuhi filter ini. Coba turunkan kekuatan minimal atau matikan filter tambahan.")
+
+    with st.expander("Peta aliran dana: Swing × Longterm"):
+        pts = [r for r in rows if r["fl"]["SWING"]["ok"] and r["fl"]["LONGTERM"]["ok"]]
+        if pts:
+            top = sorted(pts, key=lambda r: -(abs(r["fl"]["SWING"]["score"]) + abs(r["fl"]["LONGTERM"]["score"])))[:40]
+            fig = go.Figure(go.Scatter(
+                x=[r["fl"]["SWING"]["score"] for r in top], y=[r["fl"]["LONGTERM"]["score"] for r in top], mode="markers+text",
+                text=[display_code(r["sym"]) for r in top], textposition="top center",
+                marker=dict(size=11, color=[r["fl"]["SCALPING"]["score"] if r["fl"]["SCALPING"]["ok"] else 0 for r in top],
+                            colorscale="RdYlGn", cmin=-100, cmax=100, colorbar=dict(title="Scalping"))))
+            fig.add_hline(y=0, line_color="rgba(127,127,127,.5)"); fig.add_vline(x=0, line_color="rgba(127,127,127,.5)")
+            fig.update_layout(height=430, margin=dict(l=0, r=0, t=10, b=0), xaxis_title="Swing (← distribusi · akumulasi →)",
+                              yaxis_title="Longterm (← distribusi · akumulasi →)")
+            st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
+            st.caption("Kanan-atas: akumulasi di jangka menengah dan panjang. Kiri-bawah: distribusi di keduanya. Warna titik = Scalping.")
+
+    if shown:
+        o1, o2 = st.columns([3, 1])
+        pick = o1.selectbox("Buka detail", list(dict.fromkeys(shown)), format_func=display_code, label_visibility="collapsed", key="rd_open")
+        o2.button("Buka radar saham", on_click=open_detail, args=(pick, "Aliran dana"), width="stretch")

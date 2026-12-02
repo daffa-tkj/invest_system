@@ -46,6 +46,10 @@ header[data-testid="stHeader"]{ background:transparent; }
 .hz details ul{ margin:.3rem 0 0; padding-left:1.1rem; font-size:.86rem; }
 .hz details li{ margin-bottom:.2rem; }
 
+.meter{ position:relative; height:10px; border-radius:6px; background:var(--line); margin:.2rem 0 .8rem; }
+.meter::after{ content:""; position:absolute; left:50%; top:-3px; bottom:-3px; width:2px; background:var(--muted); }
+.meter i{ position:absolute; top:0; bottom:0; border-radius:6px; background:var(--warn); }
+.hz.buy .meter i{ background:var(--ok); } .hz.sell .meter i{ background:var(--bad); }
 .note{ border-left:4px solid var(--warn); background:var(--surface); padding:.6rem .9rem;
        border-radius:0 8px 8px 0; font-size:.88rem; margin:.6rem 0; }
 .foot{ color:var(--muted); font-size:.8rem; margin-top:2rem; border-top:1px solid var(--line); padding-top:.8rem; }

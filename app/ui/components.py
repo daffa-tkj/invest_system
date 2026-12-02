@@ -1,6 +1,5 @@
 # app/ui/components.py
 import html
-import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
@@ -51,6 +50,27 @@ def horizon_card_html(sig, symbol):
 def horizon_cards(signals, symbol):
     st.markdown(f'<div class="horizons{" one" if len(signals) == 1 else ""}">' + "".join(horizon_card_html(s, symbol) for s in signals) + "</div>",
                 unsafe_allow_html=True)
+
+
+def radar_card_html(f):
+    cls = {"ACC": "buy", "DIST": "sell"}.get(f["direction"], "wait")
+    if not f["ok"]:
+        return (f'<div class="hz wait"><div class="style">{f["title"]}</div><div class="span">{f["span"]} · {f["tf"]}</div>'
+                f'<div class="verdict">DATA KURANG</div><div class="meta">{html.escape(f["notes"][0])}</div></div>')
+    sc = f["score"]
+    left, width = (50, sc / 2) if sc >= 0 else (50 + sc / 2, -sc / 2)
+    levels = ('<div class="lv">' + _lv("CMF", f"{f['cmf']:+.2f}") + _lv("OBV", f"{f['obv_pct']:+.0f}%")
+              + _lv("MFI", f"{f['mfi']:.0f}") + _lv("Volume", f"{f['relvol']:.1f}x") + "</div>")
+    notes = "".join(f"<li>{html.escape(n)}</li>" for n in f["notes"])
+    return (f'<div class="hz {cls}"><div class="style">{f["title"]}</div><div class="span">{f["span"]} · {f["tf"]}</div>'
+            f'<div class="verdict">{f["label"]}</div><div class="meta">Skor {sc:+d} dari ±100</div>'
+            + (f'<div class="meta"><b>{html.escape(f["headline"])}</b></div>' if f["headline"] else "") +
+            f'<div class="meter"><i style="left:{left}%;width:{width}%"></i></div>{levels}'
+            f'<details><summary>Rincian ({len(f["notes"])})</summary><ul>{notes}</ul></details></div>')
+
+
+def radar_cards(flows):
+    st.markdown('<div class="horizons">' + "".join(radar_card_html(f) for f in flows) + "</div>", unsafe_allow_html=True)
 
 
 def note(text):
