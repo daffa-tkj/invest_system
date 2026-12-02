@@ -1,9 +1,8 @@
-streamlit
+streamlit>=1.50
 yfinance
 pandas
 numpy
-plotly
 ta
-requests
-schedule
+plotly
 python-dotenv
+requests

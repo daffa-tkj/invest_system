@@ -14,7 +14,7 @@ ss.setdefault("q", st.query_params.get("s", "BBCA"))
 ss.setdefault("risk", "Moderate")
 ss.setdefault("refresh_sec", 30)
 
-ANALYSIS, SCANNER = "🔎 Analisis", "🧭 Pemindai"
+ANALYSIS, RADAR, SCANNER = "🔎 Analisis", "📡 Radar", "🧭 Pemindai"
 
 
 def _goto_analysis():
@@ -26,7 +26,7 @@ def _goto_analysis():
 
 
 top, cfg = st.columns([6, 1])
-top.markdown('<div class="brand"><h1>Ridho Capital</h1><span>Analisis dan pemindai saham & emas: Swing, Scalping, Longterm</span></div>',
+top.markdown('<div class="brand"><h1>Ridho Capital</h1><span>Analisis, radar akumulasi/distribusi, dan pemindai saham & emas</span></div>',
              unsafe_allow_html=True)
 with cfg.popover("Pengaturan", width="stretch"):
     st.select_slider("Tingkat risiko", ["Conservative", "Moderate", "Aggressive"], key="risk")
@@ -39,12 +39,14 @@ st.text_input("Cari saham atau emas", key="q", on_change=_goto_analysis, label_v
               help="Tanpa .JK. Tekan Enter untuk membuka analisisnya.", placeholder="Ketik kode lalu Enter, mis. BBCA, TLKM, GOTO, GOLD")
 st.pills("Pilihan cepat", ["BBCA", "BBRI", "TLKM", "ANTM", "GOTO", "GOLD", "IHSG"], key="quick",
          on_change=_goto_analysis, label_visibility="collapsed")
-page = st.pills("Halaman", [ANALYSIS, SCANNER], key="nav", default=ANALYSIS, label_visibility="collapsed") or ANALYSIS
+page = st.pills("Halaman", [ANALYSIS, RADAR, SCANNER], key="nav", default=ANALYSIS, label_visibility="collapsed") or ANALYSIS
 st.divider()
 
 risk = ss["risk"]
 if page == SCANNER:
     views.render_scanner(risk)
+elif page == RADAR:
+    views.render_radar()
 else:
     if not clean(ss["q"]):
         st.info("Ketik kode saham di kolom pencarian untuk mulai.")

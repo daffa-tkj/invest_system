@@ -27,7 +27,7 @@ PACKAGES = [
     ("requests", "requests"),
     ("python-dotenv", "dotenv"),
 ]
-REQUIRED_FILES = ["dashboard.py", "app/utils/config.py", "app/core/horizon.py", "app/ui/views.py", "app/data/market.py"]
+REQUIRED_FILES = ["dashboard.py", "app/utils/config.py", "app/core/horizon.py", "app/ui/views.py", "app/core/radar.py", "app/data/market.py"]
 
 
 def banner(text):
