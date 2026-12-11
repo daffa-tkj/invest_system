@@ -8,8 +8,10 @@ import os
 def get_fundamental(symbol):
     """Ambil data fundamental dari Yahoo Finance"""
     try:
-        ticker = yf.Ticker(symbol)
-        info = ticker.info
+        from app.data.info import load_full_info
+        info = load_full_info(symbol)
+        if not info:
+            return None
         return {
             'symbol': symbol,
             'name': info.get('longName', symbol),
@@ -22,6 +24,9 @@ def get_fundamental(symbol):
             'debt_to_equity': info.get('debtToEquity', 0),
             'current_price': info.get('regularMarketPrice') or info.get('currentPrice') or 0,
             'recommendation': info.get('recommendationKey', 'N/A'),
+            'price_to_book': info.get('priceToBook'),
+            'profit_margin': info.get('profitMargins'),
+            'earnings_growth': info.get('earningsGrowth'),
         }
     except Exception as e:
         print(f"[FAIL] {symbol}: {e}")
