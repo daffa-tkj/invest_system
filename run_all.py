@@ -19,7 +19,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 # (nama paket pip, nama modul untuk dicek)
 PACKAGES = [
     ("streamlit>=1.50", "streamlit"),   # st.pills & st.popover butuh versi ini
-    ("yfinance", "yfinance"),
+    ("yfinance>=0.2.54", "yfinance"),
     ("pandas", "pandas"),
     ("numpy", "numpy"),
     ("ta", "ta"),
@@ -27,7 +27,7 @@ PACKAGES = [
     ("requests", "requests"),
     ("python-dotenv", "dotenv"),
 ]
-REQUIRED_FILES = ["dashboard.py", "app/utils/config.py", "app/core/horizon.py", "app/ui/views.py", "app/core/radar.py", "app/data/market.py"]
+REQUIRED_FILES = ["dashboard.py", "app/utils/config.py", "app/core/horizon.py", "app/ui/views.py", "app/core/radar.py", "app/core/smc.py", "app/core/confluence.py", "app/data/flow_import.py", "app/ui/smc_chart.py", "app/data/market.py"]
 
 
 def banner(text):

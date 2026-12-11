@@ -14,6 +14,10 @@ ss.setdefault("q", st.query_params.get("s", "BBCA"))
 ss.setdefault("risk", "Moderate")
 ss.setdefault("refresh_sec", 30)
 
+# Pengaturan SMC tetap tersimpan walau widgetnya sedang tidak tampil (mis. saat pindah bagian/halaman)
+for _k in [k for k in ss if k.startswith("smc_")]:
+    ss[_k] = ss[_k]
+
 ANALYSIS, RADAR, SCANNER = "🔎 Analisis", "📡 Radar", "🧭 Pemindai"
 
 
