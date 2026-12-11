@@ -5,7 +5,7 @@ import ta
 from app.core.pattern_detector import detect_candlestick_patterns
 from app.utils.currency import format_price, get_currency
 
-def generate_entry_signal(df, symbol="GOLD"):
+def generate_entry_signal(df, symbol="GOLD", use_volume=True):
     """
     Generate signal beli/jual dengan skor dan confidence
     FIXED: Added empty df check and proper error handling
@@ -117,8 +117,8 @@ def generate_entry_signal(df, symbol="GOLD"):
         score -= 2
         reasons.append(f"Mendekati resistance di {last['Resistance']:.2f}")
     
-    # 5. Volume
-    if last['Volume_Surge']:
+    # 5. Volume (use_volume=False -> teknikal murni; volume dinilai di layer Aliran dana)
+    if use_volume and last['Volume_Surge']:
         if last['Close'] > last['Open']:
             score += 1
             reasons.append("Volume surge + harga naik (konfirmasi beli)")

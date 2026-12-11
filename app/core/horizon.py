@@ -8,7 +8,7 @@ from app.core.scalping import generate_scalping_signal
 META = {
     "SWING": {"title": "Swing", "span": "Tahan beberapa hari sampai minggu", "tf": "Harian"},
     "SCALPING": {"title": "Scalping", "span": "Selesai di hari yang sama", "tf": "Per jam"},
-    "LONGTERM": {"title": "Longterm", "span": "Tahan bulan sampai tahun", "tf": "Harian + fundamental"},
+    "LONGTERM": {"title": "Longterm", "span": "Tahan bulan sampai tahun", "tf": "Harian (tren)"},
 }
 
 
@@ -31,7 +31,7 @@ def _levels(action, price, atr, sl_m, tp_m):
 
 
 def swing_signal(df, symbol):
-    sig = generate_entry_signal(df, symbol)
+    sig = generate_entry_signal(df, symbol, use_volume=False)
     if sig["recommendation"] in ("DATA KOSONG", "DATA KURANG"):
         return _empty("SWING", sig["reasons"][0])
     price = float(sig["price"])
@@ -45,7 +45,7 @@ def swing_signal(df, symbol):
 def scalping_signal(df_intraday):
     if df_intraday is None or len(df_intraday) < 25:
         return _empty("SCALPING", "Data intraday belum cukup (pasar tutup atau likuiditas rendah)")
-    s = generate_scalping_signal(df_intraday)
+    s = generate_scalping_signal(df_intraday, use_volume=False)
     if not s:
         return _empty("SCALPING", "Data intraday belum cukup")
     rec = {"BUY": "SCALP BELI", "SELL": "SCALP JUAL"}.get(s["action"], "TUNGGU")
@@ -59,9 +59,10 @@ def scalping_signal(df_intraday):
 
 
 def longterm_signal(df, info=None):
+    """Tren jangka panjang dari HARGA saja. `info` diabaikan: fundamental dinilai di layer Fundamental (confluence.py)."""
     if df is None or len(df) < 120:
         return _empty("LONGTERM", "Butuh minimal sekitar 6 bulan data harian")
-    info, close = info or {}, df["Close"]
+    close = df["Close"]
     price = float(close.iloc[-1])
     ma50 = close.rolling(50).mean().iloc[-1]
     ma200 = close.rolling(200).mean().iloc[-1] if len(df) >= 200 else np.nan
@@ -80,19 +81,9 @@ def longterm_signal(df, info=None):
     if pos < 0.35: score += 1; why.append(f"Harga di zona bawah rentang 52 minggu ({pos:.0%})")
     elif pos > 0.9: score -= 1; why.append(f"Harga dekat puncak 52 minggu ({pos:.0%})")
 
-    roe, pe, der = info.get("returnOnEquity"), info.get("trailingPE"), info.get("debtToEquity")
-    rate = info.get("dividendRate")
-    dy = (rate / price * 100) if rate and price else 0
-    if roe and roe * 100 > 15: score += 1; why.append(f"ROE {roe*100:.1f}% (profitabilitas baik)")
-    if pe and 0 < pe < 20: score += 1; why.append(f"PER {pe:.1f}x (valuasi wajar)")
-    elif pe and pe > 35: score -= 1; why.append(f"PER {pe:.1f}x (valuasi mahal)")
-    if der is not None and der > 200: score -= 1; why.append(f"DER {der:.0f}% (utang tinggi)")
-    elif der is not None and 0 <= der < 100: score += 1; why.append(f"DER {der:.0f}% (utang terkendali)")
-    if dy >= 3: score += 1; why.append(f"Dividen sekitar {dy:.1f}% per tahun")
-    if not info: why.append("Data fundamental tidak tersedia, skor hanya dari teknikal")
 
-    if score >= 4: rec, act, conf = "AKUMULASI KUAT", "BUY", "HIGH"
-    elif score >= 2: rec, act, conf = "BELI BERTAHAP", "BUY", "MEDIUM"
+    if score >= 3: rec, act, conf = "BELI KUAT", "BUY", "HIGH"
+    elif score >= 1: rec, act, conf = "BELI BERTAHAP", "BUY", "MEDIUM"
     elif score <= -3: rec, act, conf = "HINDARI / JUAL", "SELL", "HIGH"
     elif score <= -1: rec, act, conf = "KURANGI", "SELL", "MEDIUM"
     else: rec, act, conf = "TAHAN", "WAIT", "LOW"

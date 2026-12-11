@@ -44,7 +44,7 @@ def calculate_scalping_indicators(df):
     
     return df
 
-def generate_scalping_signal(df):
+def generate_scalping_signal(df, use_volume=True):
     """Generate sinyal scalping berdasarkan indikator"""
     if df.empty or len(df) < 20:
         return None
@@ -92,8 +92,8 @@ def generate_scalping_signal(df):
         score -= 1
         reasons.append("Breakdown below EMA10")
     
-    # Volume Surge
-    if last['Volume_Surge']:
+    # Volume Surge (use_volume=False -> teknikal murni)
+    if use_volume and last['Volume_Surge']:
         if last['Close'] > last['Open']:
             score += 1
             reasons.append("Volume surge + bullish candle")
