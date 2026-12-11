@@ -46,6 +46,9 @@ header[data-testid="stHeader"]{ background:transparent; }
 .hz details ul{ margin:.3rem 0 0; padding-left:1.1rem; font-size:.86rem; }
 .hz details li{ margin-bottom:.2rem; }
 
+.lrow{ display:flex; justify-content:space-between; align-items:baseline; gap:8px; font-size:.86rem; padding:5px 0; border-top:1px solid var(--line); }
+.lrow small{ color:var(--muted); } .lrow.off{ color:var(--muted); }
+.lrow b.neu{ color:var(--warn); }
 .meter{ position:relative; height:10px; border-radius:6px; background:var(--line); margin:.2rem 0 .8rem; }
 .meter::after{ content:""; position:absolute; left:50%; top:-3px; bottom:-3px; width:2px; background:var(--muted); }
 .meter i{ position:absolute; top:0; bottom:0; border-radius:6px; background:var(--warn); }

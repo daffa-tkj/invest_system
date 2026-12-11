@@ -1,7 +1,6 @@
 # app/ui/views.py -- dua halaman: ANALISIS (satu saham/emas) dan PEMINDAI (banyak saham)
 import math
-import random
-from datetime import date, datetime
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -9,18 +8,20 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from app.core.analysis import (analyze_gold, compute_fundamental_score, get_foreign_flow_summary,
-                               get_institutional_holders, get_realtime_broker_summary)
+from app.core.analysis import analyze_gold, get_institutional_holders
 from app.core.horizon import all_signals, apply_risk, longterm_signal, scalping_signal, swing_signal
 from app.core.pattern_detector import get_latest_patterns
+from app.core.confluence import LAYERS, WEIGHTS, build_confluence, fm_from_row, fundamental_layer
 from app.core.radar import flow, summarize
 from app.core.scalping import generate_scalping_signal
+from app.core.smc import SMCConfig
 from app.data.market import (batch_history, fundamentals, get_dividends, get_history, get_info, get_intraday,
-                             get_live_price, get_news, resolve_symbol)
+                             get_live_price, get_news, refresh_info, resolve_symbol)
+from app.data.flow_import import (BROKER_TEMPLATE, ORDERBOOK_TEMPLATE, analyze_broker, analyze_orderbook, parse_broker_csv,
+                                   parse_orderbook_csv)
 from app.models.forecast import exponential_smoothing
 from app.ui import components as ui
 from app.utils import config as cfg
-from app.utils.broker_codes import get_top_accumulators
 from app.utils.currency import format_price, get_currency
 from app.utils.symbols import clean, display_code
 
@@ -144,6 +145,8 @@ def render_analysis(symbol, df, risk="Moderate"):
     c_star.button("★ Di watchlist" if inw else "☆ Simpan", key="star", on_click=toggle_watch, args=(symbol,),
                   width="stretch")
     ui.horizon_cards(sigs, symbol)
+    st.caption("Kartu di atas adalah rencana trading dari **teknikal murni** (harga, tanpa volume dan tanpa fundamental). "
+               "Gabungannya dengan fundamental dan aliran dana ada di bagian Konfluensi.")
     if symbol.endswith(".JK"):
         ui.note("Di bursa Indonesia, sinyal <b>JUAL</b> berarti keluar atau hindari posisi. "
                 "Short selling tidak tersedia untuk kebanyakan investor ritel.")
@@ -156,8 +159,9 @@ def render_analysis(symbol, df, risk="Moderate"):
     c4.metric("Rata-rata vol. 20 hari", f"{int(df['Volume'].tail(20).mean()):,}".replace(",", "."))
 
     st.subheader("Grafik harga")
-    ui.price_chart(df, symbol, days=st.select_slider("Rentang", [60, 120, 180, 365, 500], value=180,
+    days = (st.select_slider("Rentang", [60, 120, 180, 365, 500], value=180,
                                                     format_func=lambda d: f"{d} hari"))
+    ui.price_chart(df, symbol, days=days, smc=smc_controls())
     pats = get_latest_patterns(df, 5)
     if pats:
         with st.expander("Pola candlestick 5 hari terakhir"):
@@ -201,8 +205,13 @@ def _gold_extras(sym, df):
 def render_fundamental(sym):
     info = get_info(sym)
     if not info:
-        st.warning("Profil perusahaan tidak tersedia untuk kode ini.")
+        st.warning("Profil dari Yahoo Finance tidak berhasil diambil. Penyebab yang umum: Yahoo sedang membatasi permintaan "
+                   "dari server (sering terjadi di hosting cloud), atau kode ini memang tidak punya profil di Yahoo.")
+        st.button("Coba lagi", on_click=refresh_info, args=(sym,), key="retry_info")
     else:
+        if info.get("_source") == "terbatas":
+            ui.note("Profil lengkap dari Yahoo tidak tersedia. Angka di bawah dihitung dari laporan keuangan tahunan, "
+                    "sehingga deskripsi perusahaan dan pengurus bisa kosong.")
         st.subheader(info.get("longName", sym))
         st.caption(f"{info.get('sector', '-')} · {info.get('industry', '-')} · {info.get('website', '')}")
         r1 = st.columns(4)
@@ -216,7 +225,7 @@ def render_fundamental(sym):
         r2[2].metric("Pendapatan", _big(info.get("totalRevenue")))
         r2[3].metric("Laba bersih", _big(info.get("netIncomeToCommon")))
         with st.expander("Tentang perusahaan", expanded=True):
-            st.write(info.get("longBusinessSummary", "Deskripsi tidak tersedia"))
+            st.write(info.get("longBusinessSummary") or "Deskripsi perusahaan tidak tersedia dari Yahoo untuk kode ini.")
         offs = info.get("companyOfficers") or []
         if offs:
             with st.expander("Pengurus"):
@@ -283,7 +292,7 @@ def render_scalping(sym, risk):
         e, f = st.columns(2)
         e.metric("Stoch RSI K / D", f"{raw['stoch_rsi_k']:.0f} / {raw['stoch_rsi_d']:.0f}")
         f.metric("EMA 5 / 10 / 20", f"{raw['ema5']:.1f} / {raw['ema10']:.1f} / {raw['ema20']:.1f}")
-    ui.price_chart(intr, sym, days=120)
+    ui.price_chart(intr, sym, days=120, smc=smc_controls())
 
     with st.expander("Kalkulator ukuran posisi"):
         cur = get_currency(sym)[0]
@@ -318,37 +327,178 @@ def render_flow(sym):
     ui.radar_cards(flows)
     ui.note(summarize(flows))
     st.caption("Dihitung dari harga dan volume (CMF, OBV, MFI), bukan data broker. Cari saham lain yang sedang diakumulasi di halaman Radar.")
-    st.subheader(f"Aliran dana {display_code(sym)}")
-    f = get_foreign_flow_summary(sym)
-    a, b, c = st.columns(3)
-    a.metric("Perubahan harga 1 bulan", f"{f['price_change_1m']:+.1f}%")
-    b.metric("Lonjakan volume", f"{f['volume_surge']:.2f}x")
-    c.metric("Kepemilikan institusi", f"{f['estimated_foreign_percent']:.1f}%")
-    st.info(f["flow_signal"])
+    render_flow_inputs(sym)
 
-    st.subheader("Broker summary")
-    ui.note("<b>Data broker di bagian ini simulasi acak</b> (stabil per hari), bukan data bursa asli. Jangan dipakai untuk keputusan. "
-            "Sambungkan sumber broker summary resmi untuk data nyata.")
-    random.seed(sum(map(ord, sym)) + date.today().toordinal())
-    broker_df = get_realtime_broker_summary(sym)
-    top = get_top_accumulators(broker_df, limit=10)
-    if top:
-        t = pd.DataFrame(top)
-        fig = _line_fig(320)
-        fig.add_trace(go.Bar(x=t["code"], y=t["net_vol"], marker_color=["#12a36b" if v > 0 else "#e5484d" for v in t["net_vol"]],
-                             customdata=t["name"], hovertemplate="%{customdata}<br>Net %{y:,.0f}<extra></extra>", name="Net"))
-        fig.update_layout(showlegend=False)
-        st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
-        allb = pd.DataFrame(get_top_accumulators(broker_df, limit=99))
-        by_type = allb.groupby("type")["net_vol"].sum()
-        m = st.columns(3)
-        m[0].metric("Net broker asing", f"{int(by_type.get('FOREIGN', 0)):,}".replace(",", "."))
-        m[1].metric("Net broker lokal", f"{int(by_type.get('LOCAL', 0)):,}".replace(",", "."))
-        m[2].metric("Broker akumulasi", f"{int((allb['net_vol'] > 0).sum())} dari {len(allb)}")
-        tbl = t[["code", "name", "category", "buy_vol", "sell_vol", "net_vol", "action"]]
-        tbl.columns = ["Kode", "Broker", "Kategori", "Beli", "Jual", "Net", "Aksi"]
-        st.dataframe(tbl, hide_index=True, width="stretch")
+def _fx(name):
+    return ss.setdefault(name, {})
 
+
+def _fx_clear(name, sym):
+    _fx(name).pop(sym, None)
+    ss[f"upc_{name}_{sym}"] = ss.get(f"upc_{name}_{sym}", 0) + 1   # ganti key uploader agar file lama terhapus
+
+
+def _stamp():
+    return datetime.now(ZoneInfo("Asia/Jakarta")).strftime("%d %b %H:%M WIB")
+
+
+def render_flow_inputs(sym):
+    st.subheader("Data broker dan orderbook (opsional)")
+    st.caption("Yahoo Finance tidak menyediakan broker summary maupun orderbook saham Indonesia, dan aplikasi ini tidak mengarang datanya. "
+               "Ekspor dari aplikasi sekuritas Anda lalu unggah CSV. Data masuk ke layer Aliran dana di bagian Konfluensi.")
+    c1, c2 = st.columns(2)
+    with c1:
+        st.markdown("**Broker summary** (harian)")
+        up = st.file_uploader("CSV broker summary", type=["csv", "txt"], label_visibility="collapsed",
+                              key=f"up_b_{sym}_{ss.get(f'upc_fx_broker_{sym}', 0)}")
+        if up is not None:
+            df, err = parse_broker_csv(up)
+            if err:
+                st.error(err)
+            else:
+                _fx("fx_broker")[sym] = (df, _stamp())
+        st.download_button("Unduh contoh format", BROKER_TEMPLATE, "contoh_broker_summary.csv", "text/csv", key=f"dl_b_{sym}")
+    with c2:
+        st.markdown("**Orderbook** (snapshot)")
+        up = st.file_uploader("CSV orderbook", type=["csv", "txt"], label_visibility="collapsed",
+                              key=f"up_o_{sym}_{ss.get(f'upc_fx_ob_{sym}', 0)}")
+        if up is not None:
+            df, err = parse_orderbook_csv(up)
+            if err:
+                st.error(err)
+            else:
+                _fx("fx_ob")[sym] = (df, _stamp())
+        st.download_button("Unduh contoh format", ORDERBOOK_TEMPLATE, "contoh_orderbook.csv", "text/csv", key=f"dl_o_{sym}")
+
+    if sym in _fx("fx_broker"):
+        df, when = _fx("fx_broker")[sym]
+        r = analyze_broker(df)
+        st.markdown(f"#### Broker summary · diunggah {when}")
+        if r:
+            m = st.columns(3)
+            m[0].metric("Skor broker", f"{r['score']:+d}", help="Selisih konsentrasi 3 pembeli vs 3 penjual terbesar, plus net asing")
+            m[1].metric("Net asing", f"{r['foreign_net']:+,.0f}".replace(",", "."))
+            m[2].metric("Jumlah broker", len(df))
+            t = r["table"].head(10)
+            fig = _line_fig(300)
+            fig.add_trace(go.Bar(x=t["broker"], y=t["net"], marker_color=["#12a36b" if v > 0 else "#e5484d" for v in t["net"]],
+                                 customdata=t["name"], hovertemplate="%{customdata}<br>Net %{y:,.0f}<extra></extra>"))
+            fig.update_layout(showlegend=False)
+            st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
+            for n in r["notes"]:
+                st.write("• " + n)
+            with st.expander("Tabel lengkap"):
+                st.dataframe(r["table"], hide_index=True, width="stretch")
+        st.button("Hapus data broker", on_click=_fx_clear, args=("fx_broker", sym), key=f"clr_b_{sym}")
+    if sym in _fx("fx_ob"):
+        df, when = _fx("fx_ob")[sym]
+        r = analyze_orderbook(df)
+        st.markdown(f"#### Orderbook · snapshot {when}")
+        if r:
+            m = st.columns(3)
+            m[0].metric("Skor orderbook", f"{r['score']:+d}", help="Imbalance bid vs offer pada 10 level terbaik")
+            m[1].metric("Bid / Offer (lot)", f"{r['bid']:,.0f} / {r['offer']:,.0f}".replace(",", "."))
+            m[2].metric("Spread", f"{r['spread']:.2f}%")
+            for n in r["notes"]:
+                st.write("• " + n)
+            st.caption("Orderbook berubah tiap detik: snapshot ini cepat usang. Pakai hanya untuk keputusan sesaat (Scalping).")
+        st.button("Hapus data orderbook", on_click=_fx_clear, args=("fx_ob", sym), key=f"clr_o_{sym}")
+
+
+def render_confluence(sym, df):
+    info = get_info(sym)
+    broker, ob = _fx("fx_broker").get(sym), _fx("fx_ob").get(sym)
+    b_res = analyze_broker(broker[0]) if broker else None
+    o_res = analyze_orderbook(ob[0]) if ob else None
+    with st.spinner("Menghitung konfluensi..."):
+        res = build_confluence(sym, df, get_intraday(sym, "1h"), info, b_res, o_res)
+    st.caption("Tiga layer dinilai terpisah, **tiap indikator hanya dihitung di satu layer**, lalu digabung dengan bobot sesuai gaya trading. "
+               "Selaras = jumlah layer yang searah dengan hasil akhir.")
+    ui.confluence_cards(res)
+    src = ["volume"] + (["broker summary"] if b_res else []) + (["orderbook"] if o_res else [])
+    st.caption(f"Sumber layer Aliran dana: {', '.join(src)}." + ("" if b_res or o_res else " Unggah CSV broker/orderbook di bagian Aliran dana untuk data yang lebih kuat."))
+
+    with st.expander("Pembagian indikator dan bobot (agar tidak tumpang tindih)", expanded=False):
+        rows = [{"Layer": L["name"], "Indikator yang dinilai": L["owns"],
+                 **{META_TITLE[h]: f"{WEIGHTS[h][k]:.0%}" if WEIGHTS[h][k] else "tidak dipakai" for h in ("SCALPING", "SWING", "LONGTERM")}}
+                for k, L in LAYERS.items()]
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    with st.expander("Rincian tiap layer"):
+        t = st.tabs(["Scalping", "Swing", "Longterm"])
+        for tab, r in zip(t, res):
+            with tab:
+                for k in ("FUNDAMENTAL", "TECHNICAL", "FLOW"):
+                    l = r["layers"][k]
+                    st.markdown(f"**{l['name']}**: {l['label']}" + (f" ({l['score']:+d})" if l["ok"] else ""))
+                    for n in l["notes"]:
+                        st.write("• " + n)
+
+
+META_TITLE = {"SCALPING": "Bobot Scalping", "SWING": "Bobot Swing", "LONGTERM": "Bobot Longterm"}
+
+
+def smc_controls():
+    """Panel pengaturan Smart Money Concepts (LuxAlgo). Return SMCConfig, atau None jika dimatikan."""
+    with st.expander("Smart Money Concepts (LuxAlgo): struktur, order block, FVG"):
+        if not st.toggle("Tampilkan overlay SMC di grafik", value=True, key="smc_on"):
+            return None
+        F = ["All", "BOS", "CHoCH"]
+        t1, t2, t3, t4, t5 = st.tabs(["Struktur", "Order Block", "EQH/EQL & FVG", "Level & zona", "Tampilan"])
+        with t1:
+            a, b = st.columns(2)
+            internal = a.checkbox("Struktur internal", True, key="smc_int")
+            ibull = a.selectbox("Internal bullish", F, key="smc_ibull")
+            ibear = a.selectbox("Internal bearish", F, key="smc_ibear")
+            conf = a.checkbox("Filter konfluensi internal", False, key="smc_conf", help="Menyaring breakout internal yang tidak signifikan.")
+            swing = b.checkbox("Struktur swing", True, key="smc_sw")
+            sbull = b.selectbox("Swing bullish", F, key="smc_sbull")
+            sbear = b.selectbox("Swing bearish", F, key="smc_sbear")
+            c1, c2 = st.columns(2)
+            pts = c1.checkbox("Titik swing (HH, HL, LH, LL)", False, key="smc_pts")
+            length = c2.slider("Panjang swing (bar)", 10, 100, 50, key="smc_len", help="Makin besar, makin sedikit swing tetapi lebih signifikan.")
+            hl = st.checkbox("Strong/Weak High & Low", True, key="smc_hl")
+        with t2:
+            a, b = st.columns(2)
+            iob = a.checkbox("Order block internal", True, key="smc_iob")
+            iobn = a.slider("Jumlah OB internal", 1, 20, 5, key="smc_iobn")
+            sob = b.checkbox("Order block swing", False, key="smc_sob")
+            sobn = b.slider("Jumlah OB swing", 1, 20, 5, key="smc_sobn")
+            flt = a.selectbox("Filter OB volatil", ["Atr", "Cumulative Mean Range"], key="smc_obf",
+                              help="Gunakan Cumulative Mean Range bila datanya sedikit.")
+            mit = b.selectbox("Mitigasi OB memakai", ["High/Low", "Close"], key="smc_obm")
+        with t3:
+            a, b = st.columns(2)
+            eq = a.checkbox("Equal High/Low (EQH/EQL)", True, key="smc_eq")
+            eql = a.slider("Konfirmasi (bar)", 1, 10, 3, key="smc_eql")
+            eqt = a.slider("Ambang", 0.0, 0.5, 0.1, 0.1, key="smc_eqt", help="Makin kecil, makin sedikit tetapi makin presisi.")
+            fvg = b.checkbox("Fair Value Gap", False, key="smc_fvg")
+            fauto = b.checkbox("Ambang otomatis", True, key="smc_fauto")
+            fext = b.slider("Perpanjang FVG (bar)", 0, 10, 1, key="smc_fext")
+        with t4:
+            a, b, c = st.columns(3)
+            dly = a.checkbox("High/Low hari sebelumnya", False, key="smc_d")
+            wkl = b.checkbox("High/Low pekan sebelumnya", False, key="smc_w")
+            mth = c.checkbox("High/Low bulan sebelumnya", False, key="smc_m")
+            zones = st.checkbox("Zona Premium / Equilibrium / Discount", False, key="smc_zone")
+        with t5:
+            a, b = st.columns(2)
+            mode = a.radio("Mode", ["Historical", "Present"], horizontal=True, key="smc_mode",
+                           help="Historical menampilkan semua struktur, Present hanya yang terbaru.")
+            style = b.radio("Gaya warna", ["Colored", "Monochrome"], horizontal=True, key="smc_style")
+            cc = st.checkbox("Warnai candle sesuai tren struktur", False, key="smc_cc")
+        with st.expander("Cara membaca"):
+            st.markdown("- **BOS** (Break of Structure): harga menembus swing sebelumnya searah tren, tren berlanjut.\n"
+                        "- **CHoCH** (Change of Character): tembusan berlawanan arah tren, tanda awal pembalikan.\n"
+                        "- **Order Block**: area candle terakhir sebelum pergerakan kuat. Dianggap zona minat institusi sampai tertembus.\n"
+                        "- **EQH/EQL**: dua puncak/lembah hampir sama tinggi, sering menjadi target likuiditas.\n"
+                        "- **FVG**: celah harga tanpa tumpang tindih antar candle, sering terisi kembali.\n"
+                        "- **Premium/Discount**: bagian atas atau bawah rentang swing. Beli di discount, hati-hati di premium.")
+        st.caption("Port Python dari 'Smart Money Concepts' © LuxAlgo, lisensi CC BY-NC-SA 4.0: hanya non-komersial, wajib atribusi, bagikan dengan lisensi sama.")
+    return SMCConfig(mode=mode, style=style, color_candles=cc, show_internal=internal, internal_bull=ibull, internal_bear=ibear,
+                     confluence=conf, show_structure=swing, swing_bull=sbull, swing_bear=sbear, show_swing_points=pts,
+                     swings_length=length, show_hl=hl, show_internal_ob=iob, internal_ob_n=iobn, show_swing_ob=sob, swing_ob_n=sobn,
+                     ob_filter=flt, ob_mitigation=mit, show_eq=eq, eq_len=eql, eq_thr=eqt, show_fvg=fvg, fvg_auto=fauto,
+                     fvg_extend=fext, show_daily=dly, show_weekly=wkl, show_monthly=mth, show_zones=zones)
 
 
 def render_summary(sym, df, risk):
@@ -360,13 +510,15 @@ def render_summary(sym, df, risk):
         _forecast_block(sym, df, "main")
 
 
-SECTIONS = ["Ringkasan", "Scalping", "Fundamental & berita", "Aliran dana"]
+SECTIONS = ["Ringkasan", "Konfluensi", "Scalping", "Fundamental & berita", "Aliran dana"]
 
 
 def render_analysis_page(sym, df, risk):
     sec = st.pills("Bagian", SECTIONS, key="sec", default="Ringkasan", label_visibility="collapsed") or "Ringkasan"
     if sec == "Ringkasan":
         render_summary(sym, df, risk)
+    elif sec == "Konfluensi":
+        render_confluence(sym, df)
     elif sec == "Scalping":
         render_scalping(sym, risk)
     elif sec == "Fundamental & berita":
@@ -433,7 +585,9 @@ def _scan_rows(syms, risk, with_fund):
     if with_fund:
         raw = fundamentals(syms)
         if not raw.empty:
-            fund = {r.symbol: (r.total_score, r.dividend_yield) for r in compute_fundamental_score(raw).itertuples()}
+            for rec in raw.to_dict("records"):
+                lay = fundamental_layer(fm_from_row(rec))
+                fund[rec["symbol"]] = (lay["score"] if lay["ok"] else None, rec.get("dividend_yield"))
     rows = []
     for s in syms:
         d = daily.get(s)
@@ -495,7 +649,7 @@ def render_scanner(risk):
     cfgc = {"Harga": st.column_config.NumberColumn(format="%.2f"), "Hari ini %": st.column_config.NumberColumn(format="%+.2f%%"),
             "Vol x": st.column_config.NumberColumn(format="%.2fx", help="Volume 5 hari terakhir dibanding rata-rata 25 hari"),
             "Dividen %": st.column_config.NumberColumn(format="%.2f"),
-            "Fundamental": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%.0f")}
+            "Fundamental": st.column_config.NumberColumn(format="%+.0f", help="Skor layer Fundamental (-100 sampai +100), sama dengan di Konfluensi")}
     st.dataframe(out, hide_index=True, width="stretch", column_config=cfgc)
     st.caption(f"{len(shown)} dari {len(rows)} saham. ▲ beli · ▼ jual atau hindari · • tunggu. "
                "Longterm di pemindai memakai teknikal; fundamental ditampilkan terpisah. Untuk akumulasi dan distribusi, gunakan halaman Radar.")
